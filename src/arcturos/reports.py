@@ -54,10 +54,16 @@ def metadata_map_for(db: sqlite3.Connection, suite_id: int) -> dict[str, dict[st
                 "category": item.get("category") or "uncategorized",
                 "dimension": item.get("dimension") or "uncategorized",
             }
-            # Multi-turn replays store per-assistant-turn rows with #t2/#t3
-            # suffixes on the item id; they inherit the base item's metadata.
+            # Multi-turn replays store per-assistant-turn rows with
+            # #t2/#t3... suffixes on the item id; they inherit the base
+            # item's metadata. multiturn.py does NOT bound turn counts
+            # (an old comment claimed a MAX_TURNS=8 bound that never
+            # existed in the code), so this enumeration is a convenience
+            # for realistic depths only — lookups must fall back to the
+            # base id for deeper rows (suite_report does), never rely on
+            # this list alone.
             base = str(item["id"])
-            for n in range(2, 9):  # matches multiturn.py MAX_TURNS bound
+            for n in range(2, 32):
                 out[f"{base}#t{n}"] = out[base]
     return out
 
@@ -391,8 +397,16 @@ def suite_report(db: sqlite3.Connection, suite_id: int,
         overall["both_bad" if is_both_bad else winner] += 1
 
         base_item_id = ra["item_id"].split("#")[0]
-        category = category_map.get(ra["item_id"], "uncategorized")
-        dimension = dimension_map.get(ra["item_id"], "uncategorized")
+        # Exact id first (a caller's custom map may key by turn id), then
+        # the base item: metadata_map_for enumerates #tN keys only over a
+        # bounded range, but multiturn turn counts are NOT bounded — a
+        # deep item's #tN rows must inherit the base item's metadata
+        # instead of landing in "uncategorized" (pair_summary and
+        # reference_scores already resolve by base id).
+        category = (category_map.get(ra["item_id"])
+                    or category_map.get(base_item_id, "uncategorized"))
+        dimension = (dimension_map.get(ra["item_id"])
+                     or dimension_map.get(base_item_id, "uncategorized"))
         item = {
             "item_id": ra["item_id"],
             "judgment_id": j["id"],

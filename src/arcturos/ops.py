@@ -548,12 +548,21 @@ def abort_bench_job(job_id: str) -> dict[str, Any] | None:
 
 
 def _prune_jobs() -> None:
-    now = time.monotonic()
-    for job_id in [j for j, rec in _JOBS.items()
-                   if rec["status"] in ("done", "error", "partial", "aborted")
-                   and now - rec["finished_at"] > _JOB_TTL_S]:
-        _JOBS.pop(job_id, None)
-        _ABORT_FLAGS.pop(job_id, None)
+    # Under the registry lock: a terminal transition writes status and
+    # finished_at as two statements (both under the writer's lock hold),
+    # and this reader used to run unlocked — it could land between the
+    # two writes and KeyError on finished_at, 500-ing the unrelated
+    # kick-off that triggered the prune. The .get() guard additionally
+    # tolerates any writer that sets a terminal status before its
+    # timestamp lands.
+    with _JOBS_LOCK:
+        now = time.monotonic()
+        for job_id in [j for j, rec in _JOBS.items()
+                       if rec["status"] in ("done", "error", "partial", "aborted")
+                       and rec.get("finished_at") is not None
+                       and now - rec["finished_at"] > _JOB_TTL_S]:
+            _JOBS.pop(job_id, None)
+            _ABORT_FLAGS.pop(job_id, None)
 
 
 def bench_job_status(job_id: str) -> dict[str, Any] | None:
@@ -763,7 +772,9 @@ def dispatch_eval(
     ``concurrency`` across items (default 1, max 8). Items are committed
     PER ITEM — a mid-replay failure keeps completed items and marks the
     eval_run partial (partial preservation, the bench pattern).
-    ``abort`` (ops.AbortFlag) stops between items.
+    ``abort`` (ops.AbortFlag) stops between items; on the concurrent
+    path it also cancels the pool's queued (not-yet-started) items as
+    the sweep drains — see _replay_one's entry check.
 
     ``retries`` per item (2026-10-26, default 1 — was 0): a transient
     request failure (a shared inference server stalls under co-tenant
@@ -848,6 +859,21 @@ def dispatch_eval(
 
         def _replay_one(item: dict[str, Any]) -> list[dict[str, Any]]:
             """Replay one item with the retry policy; raises after budget."""
+            # Cooperative stop, checked BEFORE the retry loop: the
+            # concurrent path submits every item to the pool up front,
+            # so an operator Stop must also reach QUEUED (not-yet-
+            # started) items — each self-aborts here instead of
+            # replaying against a server the operator already stopped.
+            # Without this check the pool's shutdown(wait=True) drains
+            # every queued item to its full replay timeout before the
+            # SweepAborted surfaces, leaving the job "running" for hours
+            # against a dead server. In-flight items (already past this
+            # check) legitimately finish — "the current item finishes".
+            # NOTE: this lives OUTSIDE the retry loop's except net on
+            # purpose; SweepAborted subclasses RuntimeError and would be
+            # retried like any transport failure.
+            if abort is not None:
+                abort.check()
             last_exc: Exception | None = None
             for attempt in range(retries + 1):
                 try:
@@ -1025,12 +1051,18 @@ def eval_job_status(job_id: str) -> dict[str, Any] | None:
 
 
 def _prune_eval_jobs() -> None:
-    now = time.monotonic()
-    for job_id in [j for j, rec in _EVAL_JOBS.items()
-                   if rec["status"] in ("done", "error", "partial", "aborted")
-                   and now - rec["finished_at"] > _JOB_TTL_S]:
-        _EVAL_JOBS.pop(job_id, None)
-        _EVAL_ABORT_FLAGS.pop(job_id, None)
+    # Under the registry lock (same fix as _prune_jobs above): an
+    # unlocked reader could catch a terminal transition between its
+    # status and finished_at writes and KeyError, 500-ing an unrelated
+    # kick-off.
+    with _EVAL_JOBS_LOCK:
+        now = time.monotonic()
+        for job_id in [j for j, rec in _EVAL_JOBS.items()
+                       if rec["status"] in ("done", "error", "partial", "aborted")
+                       and rec.get("finished_at") is not None
+                       and now - rec["finished_at"] > _JOB_TTL_S]:
+            _EVAL_JOBS.pop(job_id, None)
+            _EVAL_ABORT_FLAGS.pop(job_id, None)
 
 
 def _expected_rows(items: list[dict[str, Any]]) -> int:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arcturos"
-version = "0.7.1"
+version = "0.7.2"
 description = "Local-first LLM benchmarking & evaluation dashboard"
 readme = "README.md"
 license = "MIT"

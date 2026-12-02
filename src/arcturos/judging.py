@@ -840,12 +840,17 @@ def abort_judge_job(job_id: str) -> dict[str, Any] | None:
 
 
 def _prune_jobs() -> None:
-    now = time.monotonic()
-    for job_id in [j for j, rec in _JOBS.items()
-                   if rec["status"] in ("done", "error", "partial", "aborted")
-                   and now - rec["finished_at"] > _JOB_TTL_S]:
-        _JOBS.pop(job_id, None)
-        _ABORT_FLAGS.pop(job_id, None)
+    # Under the registry lock (same fix as ops._prune_jobs): an unlocked
+    # reader could catch a terminal transition between its status and
+    # finished_at writes and KeyError, 500-ing an unrelated kick-off.
+    with _JOBS_LOCK:
+        now = time.monotonic()
+        for job_id in [j for j, rec in _JOBS.items()
+                       if rec["status"] in ("done", "error", "partial", "aborted")
+                       and rec.get("finished_at") is not None
+                       and now - rec["finished_at"] > _JOB_TTL_S]:
+            _JOBS.pop(job_id, None)
+            _ABORT_FLAGS.pop(job_id, None)
 
 
 def dispatch_judge(

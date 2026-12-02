@@ -196,12 +196,33 @@ def test_load_image_part_passthrough_url():
                     "image_url": {"url": "https://example.com/img.png"}}
 
 
-def test_load_image_part_inlines_local_file(tmp_path):
-    png = tmp_path / "tiny.png"
+def test_load_image_part_inlines_local_file(tmp_path, monkeypatch):
+    """Absolute paths inline only INSIDE the suite-assets/repo roots —
+    replay dispatch POSTs the inlined bytes to the caller-chosen target
+    URL, so an absolute ref outside the roots (or ../ traversal) must
+    be a hard miss, never a read. The old candidate list took bare
+    absolute paths: a local-file-exfiltration primitive on the
+    unauthenticated LAN API."""
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    png = assets / "tiny.png"
     png.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    monkeypatch.setattr(evals, "SUITE_ASSETS_DIR", assets)
     part = evals.load_image_part(str(png))
     assert part["type"] == "image_url"
     assert part["image_url"]["url"].startswith("data:image/png;base64,")
+    # a file OUTSIDE both roots (the assets root and its parent): the
+    # sibling of tmp_path sits one level above any root
+    outside = tmp_path.parent / (tmp_path.name + "-outside")
+    outside.mkdir(exist_ok=True)
+    secret = outside / "secret.png"
+    secret.write_bytes(b"\x89PNG\r\n\x1a\nleak")
+    with pytest.raises(FileNotFoundError, match="image not found"):
+        evals.load_image_part(str(secret))
+    # ../ traversal escaping the roots is not readable either
+    with pytest.raises(FileNotFoundError, match="image not found"):
+        evals.load_image_part(
+            "../../" + outside.name + "/secret.png")
 
 
 def test_load_image_part_suite_assets_relative(tmp_path, monkeypatch):

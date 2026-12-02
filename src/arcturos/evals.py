@@ -30,7 +30,6 @@ import mimetypes
 import re
 from pathlib import Path
 from typing import Any, Callable
-from urllib import request as urlreq
 
 # The quality axes (ADR 007 §1). Fixed allowlist: reports group by these;
 # freeform sub-classification stays in `category`. v1.1 (2026-10-15): grew
@@ -295,43 +294,43 @@ def _guess_mime(path: Path) -> str:
 def load_image_part(image_ref: str, timeout: float = 15.0) -> dict[str, Any]:
     """Build an OpenAI image_url content part from a suite image reference.
 
-    http(s) URLs pass through untouched. Local paths resolve against
-    SUITE_ASSETS_DIR then the repo root (then cwd) and are inlined as
-    base64 data URIs — the suite stays self-contained and no operator
-    filesystem path leaks to the target server.
-    Raises FileNotFoundError/ValueError with an actionable message.
+    http(s) URLs pass through untouched. Local paths resolve ONLY under
+    the suite-assets dir or the repo root and are inlined as base64 data
+    URIs — the same "no arbitrary filesystem read" posture the GET image
+    endpoint already documents, applied to the replay path: dispatch
+    POSTs the inlined bytes to the caller-chosen target URL, so a bare
+    absolute path or ../ traversal in suite JSON must never read outside
+    those roots. Raises FileNotFoundError/ValueError with an actionable
+    message.
     """
     ref = (image_ref or "").strip()
     if not ref:
         raise ValueError("image reference is empty")
     if ref.startswith(("http://", "https://")):
         return {"type": "image_url", "image_url": {"url": ref}}
-    candidates = [Path(ref)] if Path(ref).is_absolute() else [
-        SUITE_ASSETS_DIR / ref,
-        SUITE_ASSETS_DIR.parent / ref,
-        Path(ref),
-    ]
-    for candidate in candidates:
+    # root / "/abs" replaces the base in pathlib, so an absolute ref is
+    # accepted exactly when it lands inside a root; relative_to() then
+    # rejects ../ traversal and everything that escapes. The old
+    # candidate list also took bare absolute paths (Path(ref)) and a
+    # cwd-relative fallback — on the unauthenticated LAN API that was a
+    # local-file-exfiltration primitive (inline any file, ship it to any
+    # target URL).
+    roots = (SUITE_ASSETS_DIR, SUITE_ASSETS_DIR.parent)
+    for root in roots:
+        candidate = (root / ref).resolve()
+        try:
+            candidate.relative_to(root.resolve())
+        except ValueError:
+            continue  # escapes the root: traversal or an outside ref
         if candidate.is_file():
             data = candidate.read_bytes()
             b64 = base64.b64encode(data).decode("ascii")
             return {"type": "image_url",
                     "image_url": {"url": f"data:{_guess_mime(candidate)};base64,{b64}"}}
     raise FileNotFoundError(
-        f"image not found: {image_ref!r} (tried {SUITE_ASSETS_DIR} and repo root)")
-
-
-def fetch_image_b64(image_ref: str, timeout: float = 15.0) -> str:
-    """Fetch a remote image and return its base64 payload (no data: prefix).
-
-    Used by the judge path when a suite references remote images; local
-    images reuse load_image_part directly.
-    """
-    req = urlreq.Request(image_ref)
-    with urlreq.urlopen(req, timeout=timeout) as resp:
-        mime = resp.headers.get("Content-Type", "image/png").split(";")[0].strip()
-        data = resp.read()
-    return f"data:{mime or 'image/png'};base64,{base64.b64encode(data).decode('ascii')}"
+        f"image not found: {image_ref!r} (resolved under {SUITE_ASSETS_DIR} "
+        "and the repo root only; absolute paths outside them and ../ "
+        "traversal are not readable)")
 
 
 def image_data_url(image_ref: str) -> str:

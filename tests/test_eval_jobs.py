@@ -2,6 +2,7 @@
 
 import json
 import random
+import threading
 import time
 
 import pytest
@@ -186,10 +187,23 @@ def test_judge_job_contestant_422(client):
     assert "contestant" in res.json()["detail"]
 
 
-def test_judge_job_validation_422(client):
+def test_judge_job_validation_422(client, monkeypatch):
     tc, _ = client
+    # Hermetic (2026-12-01 audit): v0.7.1 resolves judge_url from the
+    # config layer ([eval], then legacy [demo]) at dispatch time — a clone
+    # whose operator overlay defines one would fall through to the pairs
+    # 422 instead of the judge_url one. Neutralize the fallback so this
+    # pins the "nothing provides judge_url" contract on every clone.
+    real_get = judging.config.get
+
+    def _no_judge_url(section, key, default=None):
+        if key == "judge_url":
+            return None
+        return real_get(section, key, default)
+
+    monkeypatch.setattr(judging.config, "get", _no_judge_url)
     res = tc.post("/api/ops/judge/jobs", json={"suite_id": 1})
-    assert res.status_code == 422  # no judge_url configured (dispatch-time)
+    assert res.status_code == 422  # no judge_url resolvable (dispatch-time)
     assert "judge_url" in res.json()["detail"]
     res2 = tc.post("/api/ops/judge/jobs", json={
         "suite_id": 1, "judge_url": "http://j/v1", "model_a": "only-a"})
@@ -236,6 +250,57 @@ def test_eval_job_abort_keeps_completed_items(client, monkeypatch):
     assert stored == st["items_done"]
     assert conn.execute(
         "SELECT status FROM eval_runs WHERE id = 1").fetchone()[0] == "partial"
+    conn.close()
+
+
+def test_eval_job_abort_concurrent_cancels_queued_items(client, monkeypatch):
+    """v0.7.2 regression: on the concurrent path every item is pre-
+    submitted to the pool, so an operator Stop must cancel the QUEUED
+    (not-yet-started) items — the old drain (pool shutdown(wait=True))
+    ran every queued item to its full replay timeout before the abort
+    surfaced, leaving the job 'running' for hours against a dead
+    server. Queued items self-abort at the _replay_one entry check, so
+    only the in-flight items ever fire."""
+    tc, db_path = client
+    monkeypatch.setattr(
+        "arcturos.ops.preflight.preflight",
+        lambda *a, **k: type("PF", (), {"ok": lambda self: True})())
+
+    calls = {"n": 0}
+    release = threading.Event()
+
+    def gated_post(target, messages, api_key=None, model="test", **kw):
+        calls["n"] += 1
+        release.wait(10)  # both concurrent workers block in-flight here
+        return {"choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2}}
+
+    monkeypatch.setattr("arcturos.multiturn.post_openai_chat", gated_post)
+    items = [{"id": f"q{i}", "dimension": "reasoning", "prompt": "hi"}
+             for i in range(1, 13)]
+    res = tc.post("/api/ops/eval/jobs", json={
+        "suite_id": 1, "target": "http://fake:8080",
+        "model_fingerprint": "m", "suite": {"items": items},
+        "concurrency": 2})
+    assert res.status_code == 200
+    job_id = res.json()["job_id"]
+    # wait until BOTH workers are in-flight, THEN abort, THEN release:
+    # no worker can start a queued item before the abort flag is set
+    deadline = time.monotonic() + 10
+    while calls["n"] < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert calls["n"] == 2, "both concurrent workers should be in-flight"
+    ab = tc.post(f"/api/ops/eval/jobs/{job_id}/abort")
+    assert ab.status_code == 200
+    release.set()
+    st = _wait_job(lambda jid: tc.get(f"/api/ops/eval/jobs/{jid}"), job_id)
+    assert st["status"] == "aborted"
+    assert st["items_done"] == 1  # q1 stored; q2 dropped at the sweep raise
+    # the queued 10 items never started — the entry check cancelled them
+    assert calls["n"] == 2
+    conn = dbmod.connect(db_path)
+    stored = conn.execute("SELECT COUNT(*) FROM eval_results").fetchone()[0]
+    assert stored == 1
     conn.close()
 
 

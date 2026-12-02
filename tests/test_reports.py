@@ -66,6 +66,41 @@ def seed_definition(db, suite_id, items):
     db.commit()
 
 
+def _insert_result(db, suite_id, model, item_id):
+    cur = db.execute(
+        "INSERT INTO eval_results (suite_id, model_fingerprint, item_id, "
+        "output, prompt_tokens, completion_tokens, latency_ms, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (suite_id, model, item_id, f"{model} says", 20, 30, 100.0, "now"),
+    )
+    return cur.lastrowid
+
+
+def test_suite_report_deep_turn_rows_inherit_base_metadata(db):
+    """Deep multiturn rows — turn ids beyond metadata_map_for's
+    enumerated #t2..#t31 range; multiturn turn counts are unbounded —
+    must inherit the base item's metadata via the base-id fallback
+    instead of landing in 'uncategorized'."""
+    suite_id, result_ids = seed_fixture(db)
+    seed_definition(db, suite_id, [
+        {"id": "sr-001", "category": "logic", "dimension": "reasoning"},
+        {"id": "sr-002", "category": "counting", "dimension": "reasoning"},
+        {"id": "sr-003", "category": "writing", "dimension": "writing"},
+    ])
+    # a #t40 row pair (turn 40: beyond the enumerated range, so ONLY the
+    # base-id fallback can classify it)
+    ra = _insert_result(db, suite_id, "model-alpha", "sr-001#t40")
+    rb = _insert_result(db, suite_id, "model-beta", "sr-001#t40")
+    db.commit()
+    seed_judgment(db, ra, rb, "a")
+
+    rep = reports.suite_report(db, suite_id)
+    assert rep["by_dimension"]["reasoning"]["total"] == 1
+    assert "uncategorized" not in rep["by_dimension"]
+    assert rep["by_category"]["logic"]["total"] == 1
+    assert "uncategorized" not in rep["by_category"]
+
+
 def test_unknown_suite_raises(db):
     with pytest.raises(ValueError):
         reports.suite_report(db, 999)
