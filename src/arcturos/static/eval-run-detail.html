@@ -63,6 +63,15 @@
   <script>
 function $(id) { return document.getElementById(id); }
 
+    // HTML escaper (XSS hardening, 2026-12-01 audit) — identical to the
+    // judgment pages' helper. Wrap EVERY value interpolated into an
+    // innerHTML string; textContent assignments never need it.
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g,
+        c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;',
+               "'": '&#39;'}[c]));
+    }
+
     function preview(s, n) {
       if (s === null || s === undefined) return '(no output stored)';
       s = String(s).replace(/\s+/g, ' ').trim();
@@ -113,13 +122,19 @@ function $(id) { return document.getElementById(id); }
             '<span><b>Output rate</b> ' + (perf.output_tps != null
               ? perf.output_tps + ' tok/s' : 'n/a — no usage reported') + '</span>';
         }
+        // esc() every interpolation (XSS hardening, 2026-12-01 audit):
+        // suite_name/version come from POST /api/eval-suites and
+        // model_fingerprint from the results POST — all free text, and
+        // the old raw concat executed stored markup the moment an
+        // operator opened the run from the Results table. perfHtml is
+        // server-computed numerics only.
         $('meta').innerHTML =
-          '<span><b>Suite</b> <a href="/evals">' + run.suite_name + ' ' +
-            run.suite_version + ' (#' + run.suite_id + ')</a></span>' +
-          '<span><b>Model</b> ' + run.model_fingerprint + '</span>' +
-          '<span><b>Status</b> <span class="badge ' + run.status + '">' +
-            run.status + '</span></span>' +
-          '<span><b>Created</b> ' + window.fmtLocalTime(run.created_at) + '</span>' +
+          '<span><b>Suite</b> <a href="/evals">' + esc(run.suite_name) + ' ' +
+            esc(run.suite_version) + ' (#' + run.suite_id + ')</a></span>' +
+          '<span><b>Model</b> ' + esc(run.model_fingerprint) + '</span>' +
+          '<span><b>Status</b> <span class="badge ' + esc(run.status) + '">' +
+            esc(run.status) + '</span></span>' +
+          '<span><b>Created</b> ' + esc(window.fmtLocalTime(run.created_at)) + '</span>' +
           perfHtml;
         $('actions').innerHTML =
           '<a href="/evals">← All runs</a>';

@@ -33,7 +33,7 @@
     .winner.bothbad { background: var(--bad-bg); color: var(--bad-text);
                       border: 1px dashed var(--border); }
     td.win-a { background: var(--win-a-bg); }
-    td.win-b { background: var(--surface)7ed; }
+    td.win-b { background: var(--win-b-bg); }
     td.win-tie { background: var(--bg); }
     .status { color: var(--text-muted); font-size: .85rem; margin-top: .75rem; }
     .pager { display: flex; align-items: center; justify-content: center; gap: 1rem; margin: .75rem 0 0; }
@@ -272,7 +272,11 @@
       let verdict = 'speed even';
       const medA = a.median_item_latency_ms, medB = b.median_item_latency_ms;
       if (medA != null && medB != null) {
-        const ratio = Math.max(medA, medB) / Math.min(medA, medB);
+        const lo = Math.min(medA, medB), hi = Math.max(medA, medB);
+        // latency_ms is validated ge=0 — a side whose rows all report
+        // 0 ms made the divisor 0 and the verdict read 'Infinity×
+        // faster' (2026-12-01 audit). Zero medians stay 'speed even'.
+        const ratio = lo > 0 ? hi / lo : 1;
         if (ratio >= 1.1) {
           const fname = medA < medB ? (fpLo || '?') : (fpHi || '?');
           verdict = fname + ' ' + ratio.toFixed(1) + '× faster';
@@ -517,7 +521,12 @@
       function stopBtnShow(on) {
         const b = $('judge-stop-btn');
         b.hidden = !on;
-        if (!on) { b.disabled = false; b.textContent = '■ Stop run'; }
+        // Reset unconditionally, not only when hiding: the retry path
+        // (a failed abort) re-SHOWS the button, and the old code left it
+        // disabled with the stale '⏳ Stopping…' label — the stop could
+        // never be retried (2026-12-01 audit).
+        b.disabled = false;
+        b.textContent = '■ Stop run';
       }
       $('judge-stop-btn').onclick = async () => {
         if (!poll.jobId || poll.stopBusy) return;

@@ -97,6 +97,19 @@
       return String(v);
     }
 
+    // HTML escaper (XSS hardening, 2026-12-01 audit): diff interpolates
+    // run names and engine-metadata values (model_path, server_url —
+    // operator-set free text) into innerHTML tables; every interpolation
+    // below is wrapped. /static/diff.html stays directly reachable even
+    // though /diff 308-redirects to /compare, so the page must not be a
+    // XSS hole. (The /compare copy, renderAbDiff, is already safe — it
+    // builds DOM cells.)
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g,
+        c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;',
+               "'": '&#39;'}[c]));
+    }
+
     function deltaClass(direction, pct) {
       if (pct === null || pct === undefined || direction === 'neutral') return 'gray';
       if (Math.abs(pct) < 2) return 'gray';           // UX: gray within ±2%
@@ -115,8 +128,8 @@
                  '<th>Run B</th><th>Same</th></tr></thead><tbody>';
       for (const [label, key] of rows) {
         const d = meta[key];
-        html += '<tr><td>' + label + '</td><td class="mono">' + fmt(d.a) + '</td>' +
-                '<td class="mono">' + fmt(d.b) + '</td>' +
+        html += '<tr><td>' + label + '</td><td class="mono">' + esc(fmt(d.a)) + '</td>' +
+                '<td class="mono">' + esc(fmt(d.b)) + '</td>' +
                 '<td>' + (d.same ? 'yes' : 'no') + '</td></tr>';
       }
       return html + '</tbody></table>';
@@ -134,12 +147,12 @@
           const cls = deltaClass(dirs[m], d.pct);
           const deltaTxt = d.delta === null ? '—' : fmt(d.delta);
           const pctTxt = d.pct === null ? '—' : fmt(d.pct) + '%';
-          html += '<tr><td class="ctx">' + row.context_tokens + '</td>' +
-                  '<td>' + m + '</td>' +
-                  '<td class="num">' + fmt(d.a) + '</td>' +
-                  '<td class="num">' + fmt(d.b) + '</td>' +
-                  '<td class="num ' + cls + '">' + deltaTxt + '</td>' +
-                  '<td class="num ' + cls + '">' + pctTxt + '</td></tr>';
+          html += '<tr><td class="ctx">' + esc(row.context_tokens) + '</td>' +
+                  '<td>' + esc(m) + '</td>' +
+                  '<td class="num">' + esc(fmt(d.a)) + '</td>' +
+                  '<td class="num">' + esc(fmt(d.b)) + '</td>' +
+                  '<td class="num ' + cls + '">' + esc(deltaTxt) + '</td>' +
+                  '<td class="num ' + cls + '">' + esc(pctTxt) + '</td></tr>';
         }
       }
       return html + '</tbody></table>';
@@ -168,8 +181,8 @@
           '(higher-is-better: decode/prefill tps, MTP acceptance, ' +
           'combined (Σ) tps; lower-is-better: TTFT, wall time)</div>' +
           '<div class="meta"><h3>Engine metadata</h3>' + metaTable(data.engine_metadata) + '</div>' +
-          '<h3>Metrics — ' + (data.run_a.name || data.run_a.model_fingerprint_short) +
-          ' vs ' + (data.run_b.name || data.run_b.model_fingerprint_short) + '</h3>' +
+          '<h3>Metrics — ' + esc(data.run_a.name || data.run_a.model_fingerprint_short) +
+          ' vs ' + esc(data.run_b.name || data.run_b.model_fingerprint_short) + '</h3>' +
           deltaTable(data);
         status.textContent = 'Run #' + a + ' vs run #' + b + ' — deltas are B − A, pct relative to A.';
       } catch (err) {

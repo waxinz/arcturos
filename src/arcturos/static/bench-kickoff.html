@@ -216,7 +216,6 @@
             <th>ttft (s)</th><th>wall</th><th>streams</th></tr></thead>
             <tbody id="bp-rows"></tbody></table>
           </div>
-          <div id="bp-events"></div>
         </div>
       </div>
     </div>
@@ -321,7 +320,13 @@ function $(id) { return document.getElementById(id); }
     function bpStopBtnShow(on) {
       const b = $('bench-stop-btn');
       b.hidden = !on;
-      if (!on) { b.disabled = false; b.textContent = '■ Stop run'; }
+      // Reset unconditionally, not only when hiding: the retry path
+      // (a failed abort) re-SHOWS the button, and the old code left it
+      // disabled with the stale '⏳ Stopping…' label — the stop could
+      // never be retried (2026-12-01 audit). Hidden resets are
+      // harmless.
+      b.disabled = false;
+      b.textContent = '■ Stop run';
     }
 
     $('bench-stop-btn').onclick = async () => {
@@ -429,8 +434,11 @@ function $(id) { return document.getElementById(id); }
         if (pill && (p.decode_tps != null || p.wall_s != null))
           pill.classList.add('done');
       }
-      if (st.zoom_events && st.zoom_events.length)
-        $('bp-events').innerHTML = st.zoom_events.map(e => '<div class="bp-ev">' + e + '</div>').join('');
+      // (2026-12-01 audit) zoom_events: removed — no bench job record
+      // ever carried the field (absent from ops' job dict), so the
+      // events panel was dead weight AND a raw-HTML sink waiting for
+      // someone to add the field. The #bp-events container is gone from
+      // the markup too.
     }
     async function bpPollLoop(jobId) {
       try {
@@ -561,7 +569,6 @@ function $(id) { return document.getElementById(id); }
         bpPoll.jobId = data.job_id;
         bpColumns(bpPoll.streams);
         $('bp-rows').innerHTML = '';
-        $('bp-events').innerHTML = '';
         $('bp-bar').style.width = '0%';
         $('bp-status').textContent = 'queued…';
         $('bp-clock').textContent = '';

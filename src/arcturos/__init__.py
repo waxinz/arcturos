@@ -1,3 +1,3 @@
 """Arcturos — local-first LLM benchmarking & evaluation suite (dashboard skeleton)."""
 
-__version__ = "0.7.2"
+__version__ = "0.7.3"

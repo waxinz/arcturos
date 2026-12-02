@@ -308,7 +308,13 @@ function $(id) { return document.getElementById(id); }
     function stopBtnShow(on) {
       const b = $('eval-stop-btn');
       b.hidden = !on;
-      if (!on) { b.disabled = false; b.textContent = '■ Stop replay'; }
+      // Reset unconditionally, not only when hiding: the retry path
+      // (a failed abort) re-SHOWS the button, and the old code left it
+      // disabled with the stale '⏳ Stopping…' label — the stop could
+      // never be retried (2026-12-01 audit). Hidden resets are
+      // harmless.
+      b.disabled = false;
+      b.textContent = '■ Stop replay';
     }
     $('eval-stop-btn').onclick = async () => {
       if (!poll.jobId || poll.stopBusy) return;
@@ -335,12 +341,21 @@ function $(id) { return document.getElementById(id); }
       const m = Math.floor(s / 60), r = Math.round(s % 60);
       return m ? (m + 'm ' + String(r).padStart(2, '0') + 's') : (r + 's');
     }
-    function itemRow(p, i) {
+    // Progress rows are DOM-built cell by cell (XSS hardening,
+    // 2026-12-01 audit): item_id arrives verbatim from the job's
+    // per-item progress rows (ops takes it from the suite JSON), and
+    // the old string-concat row builder let a crafted id execute in
+    // the very page that holds the target API key in its sticky field.
+    function appendItemRow(tbody, p, i) {
       const lat = p.latency_ms == null ? '—' : (p.latency_ms / 1000).toFixed(2);
       const tok = p.completion_tokens == null ? '—' : p.completion_tokens;
-      return '<tr><td>' + (i + 1) + '</td><td>' + (p.item_id || '?') + '</td>' +
-        '<td>#' + (p.result_id ?? '—') + '</td>' +
-        '<td>' + lat + '</td><td>' + tok + '</td></tr>';
+      const tr = document.createElement('tr');
+      for (const t of [String(i + 1), p.item_id || '?', '#' + (p.result_id ?? '—'), lat, tok]) {
+        const td = document.createElement('td');
+        td.textContent = t;
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
     }
     function render(st) {
       const total = st.items_total || 0, done = st.items_done || 0;
@@ -358,10 +373,8 @@ function $(id) { return document.getElementById(id); }
         'elapsed ' + fmtSecs(st.elapsed_s) +
         ' · remaining ~' + fmtSecs(st.eta_s);
       const rows = $('bp-rows');
-      (st.items || []).forEach((p, i) => {
-        if (!rows.rows[i]) rows.insertRow(i).innerHTML = itemRow(p, i);
-        else rows.rows[i].innerHTML = itemRow(p, i);
-      });
+      rows.innerHTML = '';
+      (st.items || []).forEach((p, i) => appendItemRow(rows, p, i));
     }
     function stopPoll() { if (poll.timer) { clearTimeout(poll.timer); poll.timer = null; } }
     async function pollLoop(jobId) {
@@ -396,7 +409,9 @@ function $(id) { return document.getElementById(id); }
           $('bp-clock').textContent = 'elapsed ' + fmtSecs(st.elapsed_s);
         } else if (st.status === 'partial') {
           stopPoll(); stopBtnShow(false);
-          setMsg($('eval-msg'), '⚠ Replay finished with failures: ' + (st.error || st.item_errors?.length + ' item(s) failed' || 'unknown'));
+          setMsg($('eval-msg'), '⚠ Replay finished with failures: ' +
+            (st.error || (st.item_errors?.length
+              ? st.item_errors.length + ' item(s) failed' : 'unknown')));
           $('bp-status').innerHTML = 'Partial — ' + done + ' item(s) stored' +
             (st.eval_run_id ? ' — <a href="/evals">eval run #' + st.eval_run_id + '</a>' : '');
           $('bp-clock').textContent = 'elapsed ' + fmtSecs(st.elapsed_s);
@@ -433,6 +448,26 @@ function $(id) { return document.getElementById(id); }
       if (!$('eval-model').value.trim()) {
         setMsg($('eval-msg'), 'Fill in the model fingerprint (sent to proxy-fronted targets as the chat model name)');
         return;
+      }
+      if (!suite) {
+        // Empty items JSON: pull the stored definition fresh instead of
+        // sending a suite-less POST (the API would 422 with wording
+        // that points at the API, not the empty field — 2026-12-01
+        // audit). A suite with no stored definition is a dead end until
+        // items are pasted: say so inline and never submit.
+        try {
+          const dRes = await fetch('/api/eval-suites/' + suiteId + '/definition');
+          if (!dRes.ok) {
+            setMsg($('eval-msg'), 'This suite has no stored definition and the items JSON is empty — paste items JSON (store a definition on the Create page first).');
+            return;
+          }
+          const def = await dRes.json();
+          suite = def.definition || def;
+          setMsg($('eval-msg'), 'Loaded the stored definition for the kick-off.', true);
+        } catch (err) {
+          setMsg($('eval-msg'), 'Could not load the stored definition (' + (err.message || err) + ') — paste items JSON.');
+          return;
+        }
       }
       const btn = $('eval-btn');
       btn.disabled = true; btn.textContent = '⏳ Kick off replay';

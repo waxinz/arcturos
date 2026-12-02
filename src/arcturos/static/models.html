@@ -48,6 +48,23 @@
   <script>
     // The fingerprint is immutable and shown prominently (§4.6); the alias
     // is the only editable field. Compare/eval selectors resolve aliases.
+
+    // Compact card-heading fallback (2026-12-01 audit): mirrors
+    // compare.html's shortName — basename of a path fingerprint, shard
+    // suffix stripped. Narrow-surface short form ONLY (the .fp line
+    // under each heading shows the full fingerprint, per the
+    // full-names-on-desktop rule).
+    function shortName(fp) {
+      fp = String(fp || '');
+      if (fp.includes('/')) {
+        let name = fp.split('/').pop();
+        if (name.endsWith('.gguf')) name = name.slice(0, -5);
+        name = name.replace(/-\d+-of-\d+$/, '');
+        return name;
+      }
+      return fp;
+    }
+
     async function loadModels() {
       const status = document.getElementById('status');
       const wrap = document.getElementById('cards');
@@ -65,7 +82,13 @@
           const card = document.createElement('div');
           card.className = 'card';
           const h = document.createElement('h3');
-          h.textContent = m.alias || m.model_fingerprint_short;
+          // (2026-12-01 audit) /api/models returns no
+          // model_fingerprint_short — the old fallback rendered the
+          // literal heading 'undefined' for every alias-less model and
+          // on every alias clear. Alias first, then the compact
+          // basename (mirrors compare.html's shortName; the full
+          // fingerprint is shown verbatim in the .fp line right below).
+          h.textContent = m.alias || shortName(m.model_fingerprint);
           card.appendChild(h);
           const fp = document.createElement('div');
           fp.className = 'fp';
@@ -114,7 +137,7 @@
               msg.className = 'msg ok';
               msg.textContent = 'Alias saved.';
               if (input.value) h.textContent = input.value;
-              else h.textContent = m.model_fingerprint_short;
+              else h.textContent = shortName(m.model_fingerprint);
             } catch (err) {
               msg.className = 'msg err';
               msg.textContent = 'Save failed: ' + err;

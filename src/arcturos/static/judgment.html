@@ -163,7 +163,7 @@ function $(id) { return document.getElementById(id); }
         '<span>Confidence: <b></b></span>' +
         '<span>Judge: <b></b></span>' +
         '<span>Template: <b></b></span>' +
-        '<span>' + window.fmtLocalTime(row.created_at) + '</span>';
+        '<span>' + esc(window.fmtLocalTime(row.created_at)) + '</span>';
       head.querySelector('.w').textContent =
         row.winner === 'a' ? row.fingerprint_a
         : row.winner === 'b' ? row.fingerprint_b
@@ -381,8 +381,12 @@ function $(id) { return document.getElementById(id); }
       line.innerHTML = '';
       const a = document.createElement('a');
       a.href = '/judgments/pair?judgment=' + row.id;
-      a.textContent = 'all judgments for this pair (' + esc(shortFp(row.fingerprint_a)) +
-        ' vs ' + esc(shortFp(row.fingerprint_b)) + ') →';
+      // textContent needs NO esc() — it does not decode entities, so
+      // the old esc() here rendered fingerprints containing & or <' as
+      // literal &amp;/&lt; in the pair-context line (2026-12-01 audit).
+      // esc() belongs ONLY on innerHTML concatenations.
+      a.textContent = 'all judgments for this pair (' + shortFp(row.fingerprint_a) +
+        ' vs ' + shortFp(row.fingerprint_b) + ') →';
       line.append('Pair context: ', a);
       line.hidden = false;
     }

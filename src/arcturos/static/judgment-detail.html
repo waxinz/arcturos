@@ -480,7 +480,7 @@ function $(id) { return document.getElementById(id); }
         '<span>Confidence: <b></b></span>' +
         '<span>Judge: <b></b></span>' +
         '<span class="v-present"></span>' +
-        '<span>' + window.fmtLocalTime(row.created_at) + '</span>';
+        '<span>' + esc(window.fmtLocalTime(row.created_at)) + '</span>';
       head.querySelector('.w').textContent =
         row.winner === 'a' ? row.fingerprint_a
         : row.winner === 'b' ? row.fingerprint_b
@@ -586,6 +586,21 @@ function $(id) { return document.getElementById(id); }
           '(one judgment\u2019s own id) or ?suite_id=&model_a=&model_b=.</p>';
         return;
       }
+      // suiteId is coerced to a positive int ONCE here (2026-12-01
+      // audit): it arrived raw from the query string and flowed
+      // unencoded into the pair URLs (parameter injection —
+      // ?suite_id=1%26model_a=… re-splits into valid pair params, so
+      // the API happily returns rows) and unescaped into the meta
+      // innerHTML (reflected XSS via the timestamp-ish raw string).
+      // From here on it is an int: safe in every URL and in markup.
+      const sid = Number(suiteId);
+      if (!Number.isInteger(sid) || sid < 1) {
+        $('items').innerHTML = '<p class="empty">suite_id must be a ' +
+          'positive number — need ?judgment=&lt;id&gt; or ' +
+          '?suite_id=&model_a=&model_b=.</p>';
+        return;
+      }
+      suiteId = sid;
       try {
         [ma, mb] = await displayOrder(suiteId, ma, mb);
         const pairQs = 'suite_id=' + suiteId +
@@ -642,7 +657,15 @@ function $(id) { return document.getElementById(id); }
         // double-count every item in the totals).
         const gens = {};          // pair key -> {gen key -> rows}
         for (const r of rows) {
-          const pk = r.result_a_id + ':' + r.result_b_id;
+          // Sorted result ids: one key for BOTH stored orientations of
+          // a pair. Pipeline rows store the lexicographically-first
+          // fingerprint in slot A, but POST /api/judgments rows keep
+          // the CALLER's order — the same pair judged through both
+          // paths (or twice through the API in opposite orders) used
+          // to land under "X:Y" and "Y:X" and count as TWO pairs,
+          // doubling "Items judged" and letting a re-judge dodge the
+          // generation supersede.
+          const pk = [r.result_a_id, r.result_b_id].sort((x, y) => x - y).join(':');
           const gk = r.judge_model + ':' + (r.template || '');
           (gens[pk] = gens[pk] || {})[gk] = (gens[pk][gk] || []).concat([r]);
         }
@@ -655,25 +678,32 @@ function $(id) { return document.getElementById(id); }
           }
           byPair[pk] = gm[bestGk];
         }
-        const counts = {a: 0, b: 0, tie: 0};
+        // Votes normalize to DISPLAY order PER ROW: a row's stored
+        // orientation (r.fingerprint_a) says which model its slot-a
+        // winner refers to, and after the pk merge a fold can carry
+        // both orientations — the old global rows[0] check mis-mapped
+        // the aggregate whenever the row set was mixed, and the
+        // "<model> wins" columns disagreed with the summary card.
+        // Majority in display space; tie stays tie.
+        const counts = {left: 0, right: 0, tie: 0};
         let bothBad = 0;
         for (const rs of Object.values(byPair)) {
-          const c = {a: 0, b: 0, tie: 0};
+          const c = {left: 0, right: 0, tie: 0};
           for (const r of rs) {
             const v = (r.winner === 'a' || r.winner === 'b') ? r.winner : 'tie';
-            c[v]++;
+            const leftIsA = r.fingerprint_a === ma;
+            c[v === 'tie' ? 'tie' : ((v === 'a') === leftIsA ? 'left' : 'right')]++;
           }
-          const top = Math.max(c.a, c.b, c.tie);
-          const tops = ['a', 'b', 'tie'].filter(v => c[v] === top);
+          const top = Math.max(c.left, c.right, c.tie);
+          const tops = ['left', 'right', 'tie'].filter(v => c[v] === top);
           const w = tops.length === 1 ? tops[0] : 'tie';
           counts[w]++;
           if (w === 'tie' && rs.every(r => (r.verdict_detail || '') === 'both_bad')) {
             bothBad++;
           }
         }
-        const leftIsA = rows[0].fingerprint_a === ma;
-        const winsLeft = leftIsA ? counts.a : counts.b;
-        const winsRight = leftIsA ? counts.b : counts.a;
+        const winsLeft = counts.left;
+        const winsRight = counts.right;
         $('meta').innerHTML =
           '<span><b>Suite</b> #' + suiteId + '</span>' +
           '<span><b>Items judged</b> ' + Object.keys(byPair).length + '</span>' +

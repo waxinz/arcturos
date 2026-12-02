@@ -36,6 +36,7 @@
   --clock: #555;
   --fp-text: #333;
   --win-a-bg: #f0faf2;
+  --win-b-bg: #fcf1ec;
   --pf-btn: #555;
   --btn-bg: #1a1a1a; --btn-text: #fff;
   /* sidebar chrome (nav.css) */
@@ -77,6 +78,7 @@ html[data-theme="dark"] {
   --clock: #9DA5C4;
   --fp-text: #BD93F9;
   --win-a-bg: #1f3a2e;
+  --win-b-bg: #3a2a1f;
   --pf-btn: #44475A;
   --btn-bg: #BD93F9; --btn-text: #282A36;   /* purple button, dark text */
   /* sidebar chrome (nav.css) — Dracula selection tone for hover/active */

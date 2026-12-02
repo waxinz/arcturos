@@ -506,6 +506,13 @@
           // separate dataset, visually distinct (dash + grey), and excluded
           // from the run legend colour wheel.
           if (data.series.baseline && data.series.baseline[metric]) {
+            // Canvas cannot resolve CSS custom properties: the literal
+            // 'var(--text-muted)' fell back to the library default
+            // (black) and the pinned reference line went invisible in
+            // dark mode — the very line the delta tables compare
+            // against (2026-12-01 audit). Resolve the token per render.
+            const muted = getComputedStyle(document.documentElement)
+              .getPropertyValue('--text-muted').trim();
             datasets.push({
               label: '📌 baseline: ' + (data.baseline.name ||
                      data.baseline.model_fingerprint_short) +
@@ -514,8 +521,8 @@
                 ({ x: p.context_tokens,
                    y: metric === 'ttft_ms' && p.value != null
                       ? p.value / 1000 : p.value })),
-              borderColor: 'var(--text-muted)',
-              backgroundColor: 'var(--text-muted)',
+              borderColor: muted,
+              backgroundColor: muted,
               borderDash: [6, 4],
               pointRadius: 0,
               borderWidth: 2,
@@ -589,18 +596,20 @@
       return String(v);
     }
 
-    // Higher-is-better metrics for A/B colouring; everything else
-    // (TTFT, wall time) is lower-is-better. Neutral columns (no verdict
-    // colour ever): power_watts is informational per ADR 002, streams is
-    // a configuration fact, not a score.
-    const HIGHER_BETTER = ['decode_tps', 'prefill_tps', 'output_tokens',
-      'mtp_acceptance', 'decode_tps_combined', 'prefill_tps_combined'];
-    const NEUTRAL_AB = ['power_watts', 'streams'];
+    // A/B colouring follows the SERVER's direction map
+    // (compare.py METRIC_DIRECTIONS, shipped in the payload as
+    // `directions`) — the old hard-coded HIGHER_BETTER list disagreed
+    // with it (output_tokens is NEUTRAL server-side, informational per
+    // the same rule as power_watts/streams, yet was coloured red/green
+    // here), so two views of one payload gave opposite verdicts on the
+    // same row (2026-12-01 audit). Neutral/unknown directions never
+    // colour; within ±2% stays gray.
 
-    function abDeltaClass(metric, pct) {
-      if (pct === null || pct === undefined || NEUTRAL_AB.includes(metric)) return 'gray';
+    function abDeltaClass(metric, pct, dirs) {
+      const dir = (dirs || {})[metric];
+      if (pct === null || pct === undefined || dir !== 'higher' && dir !== 'lower') return 'gray';
       if (Math.abs(pct) < 2) return 'gray';              // within ±2%
-      const good = HIGHER_BETTER.includes(metric) ? pct > 0 : pct < 0;
+      const good = dir === 'higher' ? pct > 0 : pct < 0;
       return good ? 'good' : 'bad';
     }
 
@@ -653,7 +662,7 @@
             if (d.a === null || d.a === undefined ||
                 d.b === null || d.b === undefined) continue;
             any = true;
-            const cls = abDeltaClass(m, d.pct);
+            const cls = abDeltaClass(m, d.pct, dirs);
             // ttft_ms is displayed in seconds everywhere else on this
             // page (chart + label) — the table must agree (UX rule).
             const scale = m === 'ttft_ms' ? 1000 : 1;
@@ -709,7 +718,12 @@
       //    unchanged behaviour.
       const wrap = document.getElementById('delta-tables');
       wrap.innerHTML = '';
-      if (runIds.length === 2) { await renderAbDiff(data, runIds); return; }
+      // (2026-12-01 audit) With exactly two runs AND a pinned baseline,
+      // render BOTH: the old early return skipped the baseline tables
+      // while the status line still claimed "— vs 📌 baseline …" — a
+      // comparison the page promised but never showed.
+      if (runIds.length === 2) await renderAbDiff(data, runIds);
+      if (!data.baseline) return;
       const header = document.createElement('h3');
       header.textContent = 'Deltas vs 📌 baseline ' +
         data.baseline.model_fingerprint_short +

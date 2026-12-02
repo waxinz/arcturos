@@ -117,16 +117,27 @@ function $(id) { return document.getElementById(id); }
     }
 
     
+    // Shared items-JSON validator (2026-12-01 audit): the Validate
+    // button and the create-time definition PUT below run the SAME
+    // checks — the pre-store card used to validate but never PUT, so
+    // every suite created here started with NO stored definition and
+    // the Run page fell back to "no stored definition — paste items
+    // JSON", which also starved the judging pages' prompt panels.
+    function validateItemsDef(raw) {
+      const def = JSON.parse(raw);
+      if (!Array.isArray(def.items) || !def.items.length)
+        throw new Error('need non-empty "items" array');
+      for (const it of def.items) {
+        if (!it.id) throw new Error('item missing id');
+        if (it.type === 'multi-turn') continue;
+        if (!it.prompt) throw new Error('item ' + it.id + ' missing prompt');
+      }
+      return def;
+    }
+
 $('suite-validate-btn').onclick = () => {
       try {
-        const suite = JSON.parse($('suite-json').value);
-        if (!Array.isArray(suite.items) || !suite.items.length)
-          throw new Error('need non-empty "items" array');
-        for (const it of suite.items) {
-          if (!it.id) throw new Error('item missing id');
-          if (it.type === 'multi-turn') continue;
-          if (!it.prompt) throw new Error('item ' + it.id + ' missing prompt');
-        }
+        const suite = validateItemsDef($('suite-json').value);
         setMsg($('suite-json-msg'), 'Valid: ' + suite.items.length + ' item(s)', true);
       } catch (err) { setMsg($('suite-json-msg'), 'Invalid: ' + err.message); }
     };
@@ -137,8 +148,30 @@ $('suite-validate-btn').onclick = () => {
         version: $('suite-version').value.trim() || 'v1',
       }, $('suite-btn'), $('suite-msg'), 'Create suite');
       if (data) {
+        // Pre-store the definition snapshot (the card's stated purpose,
+        // wired 2026-12-01): the PUT is append-only — re-seeding a suite
+        // is a new snapshot, never an in-place edit — and answers 204
+        // with NO body, so never call res.json() on it. An empty or
+        // invalid items textarea simply skips the snapshot (it was
+        // always optional); the message says which happened.
+        let stored = false, defNote = '';
+        const rawItems = $('suite-json').value.trim();
+        if (rawItems) {
+          try {
+            const def = validateItemsDef(rawItems);
+            const pres = await fetch('/api/eval-suites/' + data.id + '/definition', {
+              method: 'PUT', headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify(def)});
+            if (pres.status === 204) stored = true;
+            else defNote = ' (definition snapshot failed: HTTP ' + pres.status + ')';
+          } catch (err) {
+            defNote = ' (definition snapshot skipped: ' + err.message + ')';
+          }
+        }
         setMsg($('suite-msg'),
-          'Suite #' + data.id + ' created (' + data.name + ') — replay it from the Run page', true);
+          'Suite #' + data.id + ' created (' + data.name + ') — ' +
+          (stored ? 'definition snapshotted, replay it from the Run page'
+                  : 'replay it from the Run page') + defNote, true);
       }
     };
 

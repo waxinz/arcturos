@@ -37,10 +37,8 @@
     .actions { margin-top: 1rem; }
     .actions a, .actions button { margin-right: .75rem; padding: .4rem .8rem;
                                   font-size: .88rem; cursor: pointer; }
-    .env-block { margin-top: 1rem; }
-    .env-block pre { background: var(--surface); border: 1px solid var(--border); padding: .6rem;
-                     font-size: .8rem; overflow-x: auto; }
-    .table-wrap { overflow-x: auto; }
+
+
   </style>
   <script src="/static/app-time.js"></script>
   <script src="/static/theme.js"></script>
@@ -57,10 +55,6 @@
 
   <div class="actions" id="run-actions"></div>
 
-  <details class="env-block" id="env-block" hidden>
-    <summary>Engine environment (JSON) <button id="copy-env">copy</button></summary>
-    <pre id="env-json"></pre>
-  </details>
 
   <h3>Benchmark points</h3>
   <div class="table-wrap">
@@ -295,14 +289,12 @@
           .then(v => { if (v.hidden) b3.textContent = 'Unhide run'; })
           .catch(() => {});
 
-        // Engine environment block when present in the stored run payload.
-        const env = run.engine_metadata || run.engine_meta || null;
-        if (env) {
-          document.getElementById('env-block').hidden = false;
-          document.getElementById('env-json').textContent = JSON.stringify(env, null, 2);
-          document.getElementById('copy-env').onclick = () =>
-            navigator.clipboard.writeText(JSON.stringify(env, null, 2));
-        }
+        // (2026-12-01 audit) Engine-environment block: removed — no runs
+        // row ever carried engine_metadata/engine_meta (the keys exist
+        // only on the bench JOB payload, and /api/runs/{id} exposes
+        // neither), so this block could never unhide; its ids and CSS
+        // went with it. The live value sits on the kick-off page's job
+        // record while the run is in flight.
 
         const pres = await fetch('/api/runs/' + runId + '/benchmarks');
         const points = pres.ok ? await pres.json() : [];

@@ -192,10 +192,21 @@
         const card = document.createElement('div');
         card.className = 'item-card';
         const turnCount = rows.filter(r => r.item_id.includes('#')).length;
-        card.innerHTML = '<h3>' + itemId +
-          ' <span class="meta">' + rows.length + ' result' + (rows.length === 1 ? '' : 's') +
-          (turnCount ? ' · ' + turnCount + ' multi-turn turn' + (turnCount === 1 ? '' : 's') : '') +
-          '</span></h3>';
+        // DOM-built header (XSS hardening, 2026-12-01 audit): itemId
+        // comes straight from stored item ids (suite JSON / results
+        // POST) and the old string-concat innerHTML let a crafted id
+        // like <img src=x onerror=…> execute on /evals — same-origin
+        // XSS that reads the sticky-inputs localStorage (API keys live
+        // there) and drives every API. The table below already used the
+        // safe createElement pattern.
+        const h3 = document.createElement('h3');
+        h3.textContent = itemId;
+        const meta = document.createElement('span');
+        meta.className = 'meta';
+        meta.textContent = ' ' + rows.length + ' result' + (rows.length === 1 ? '' : 's') +
+          (turnCount ? ' · ' + turnCount + ' multi-turn turn' + (turnCount === 1 ? '' : 's') : '');
+        h3.appendChild(meta);
+        card.appendChild(h3);
         const table = document.createElement('table');
         table.innerHTML = '<thead><tr>' +
           '<th>ID</th><th>Turn</th><th>Model fingerprint</th><th>Output</th>' +
@@ -429,27 +440,49 @@
           return;
         }
         st.textContent = 'Judge job ' + data.job_id + ' running…';
-        const poll = setInterval(async () => {
+        // Bounded failure budget (2026-12-01 audit): the old interval
+        // exited SILENTLY on the first non-OK poll (job pruned after
+        // its 1h TTL, a server restart, one transient 500) and left
+        // #judge-btn disabled for the rest of the page's life, while a
+        // never-terminal job polled forever. Mirrors the other pages'
+        // pollLoop: up to 20 CONSECUTIVE misses (≈40s) then stop with a
+        // message; a successful poll resets the budget, so long judge
+        // jobs keep polling to completion. Every exit re-enables the
+        // button.
+        let pollMisses = 0;
+        const pollTick = async () => {
           try {
             const jr = await fetch('/api/ops/judge/jobs/' + data.job_id);
-            if (!jr.ok) { clearInterval(poll); return; }
+            if (!jr.ok) throw new Error('HTTP ' + jr.status);
+            pollMisses = 0;
             const job = await jr.json();
             st.textContent = 'Judge job ' + data.job_id + ': ' +
               (job.status_line || job.status);
             if (job.status === 'done') {
-              clearInterval(poll);
               st.textContent = 'Judged ' + (job.judgments_stored || 0) +
                 ' row(s). Refreshing…';
               await onSelectionChange();
               btn.disabled = false;
+              return;
             } else if (job.status === 'error' || job.status === 'aborted') {
-              clearInterval(poll);
               st.textContent = 'Judge job ' + job.status + ': ' +
                 (job.error || '');
               btn.disabled = false;
+              return;
             }
-          } catch (err) { clearInterval(poll); btn.disabled = false; }
-        }, 2000);
+          } catch (err) {
+            pollMisses += 1;
+            if (pollMisses > 20) {
+              st.textContent = 'Judge job ' + data.job_id +
+                ' is no longer reachable: ' + err +
+                ' (pruned after its 1h TTL, or the server restarted).';
+              btn.disabled = false;
+              return;
+            }
+          }
+          setTimeout(pollTick, 2000);
+        };
+        setTimeout(pollTick, 2000);
       } catch (err) {
         st.textContent = 'Failed: ' + err;
         btn.disabled = false;

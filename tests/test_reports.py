@@ -423,6 +423,36 @@ def test_pair_summary_orientation_invariant(db):
     assert rev["templates"] == fwd["templates"]
 
 
+def test_pair_summary_dual_orientation_rows_fold_to_one_pair(db):
+    """A pair stored in BOTH orientations folds to ONE judged unit.
+
+    Pipeline rows store the lexicographically-first fingerprint in
+    slot A (canonical), but POST /api/judgments rows keep the CALLER's
+    order — so the same result pair can legally exist as (X, Y) and
+    (Y, X) rows. The old raw (a, b)-ordered pair key counted it twice
+    (n doubled, and a re-judge in the other order dodged supersede);
+    each vote now normalizes to the CALLER's order PER ROW before the
+    majority. Here the two single-vote orientations cancel: 1-1 -> draw.
+    """
+    suite_id, result_ids = seed_fixture(db)
+    ra, rb = result_ids["sr-001"]      # alpha's result, beta's result
+    # canonical orientation: slot A = alpha's result; alpha wins slot-a
+    seed_judgment(db, ra, rb, "a")
+    # flipped orientation (API caller order): slot A = BETA's result and
+    # slot-a wins again — i.e. BETA wins this row once flipped per row
+    seed_judgment(db, rb, ra, "a")
+
+    rep = reports.pair_summary(db, suite_id, "model-alpha", "model-beta")
+    assert rep["total"] == 1           # ONE pair, never two
+    assert rep["overall"]["counts"] == {"a": 0, "b": 0, "tie": 1,
+                                        "both_bad": 0}
+    # the caller-order swap mirrors columns and never changes the fold
+    rev = reports.pair_summary(db, suite_id, "model-beta", "model-alpha")
+    assert rev["total"] == 1
+    assert rev["overall"]["counts"] == {"a": 0, "b": 0, "tie": 1,
+                                        "both_bad": 0}
+
+
 def test_pair_summary_judge_filter_scoping(db):
     """judge_model / judge_template scope counts AND the judges/templates lists."""
     suite_id, result_ids = seed_fixture(db)

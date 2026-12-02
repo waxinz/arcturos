@@ -648,8 +648,16 @@ def pair_summary(db: sqlite3.Connection, suite_id: int, model_a: str,
     # operator's current truth, else a re-judge would double-count).
     by_pair: dict[tuple, list] = {}
     for r in rows:
+        # Orientation-independent pair key: the two result ids SORTED.
+        # Pipeline rows store the lexicographically-first fingerprint in
+        # slot A, but POST /api/judgments rows keep the CALLER's order —
+        # the same pair judged through both paths (or twice through the
+        # API in opposite orders) used to land under (X, Y) and (Y, X)
+        # and count as TWO pairs: n doubled, and a re-judge stored in
+        # the other order could never supersede the first batch.
+        pair_ids = tuple(sorted((r["result_a_id"], r["result_b_id"])))
         by_pair.setdefault(
-            (r["result_a_id"], r["result_b_id"],
+            (pair_ids[0], pair_ids[1],
              r["judge_model"], r["template"]), []).append(r)
 
     # A re-judge under a new template/judge appends a NEW generation on
@@ -687,21 +695,34 @@ def pair_summary(db: sqlite3.Connection, suite_id: int, model_a: str,
     runs_a: set[int] = set()
     runs_b: set[int] = set()
     for _, (_, pair_rows) in latest_gen.items():
-        r = pair_rows[0]          # canonical fields identical within a pair
-        # canonical-space majority (tiebreak votes count in full;
-        # tied vote -> draw), THEN the caller-order flip below
-        votes = [(p["winner"] if p["winner"] in ("a", "b") else "tie")
-                 for p in pair_rows]
+        # r is the group's first row: item/judge/template/run fields are
+        # pair-constant, but fa can VARY by stored orientation once
+        # both orientations merge into one group — only the perf lens'
+        # slot mapping below still reads r['fa'], and that mapping is
+        # orientation-agnostic (it maps whatever row it reads by that
+        # row's own slots, and the slot values are pair-constants).
+        r = pair_rows[0]
+        # caller-space majority (tiebreak votes count in full; a tied
+        # vote -> draw). Each vote is normalized to the CALLER's order
+        # PER ROW: a merged pair can carry BOTH stored orientations
+        # (pipeline rows are lexicographic-canonical, API rows keep the
+        # caller's order), so the old once-per-pair flip off rows[0]
+        # mis-mapped the flipped rows' votes. Majority-then-flip ==
+        # flip-then-majority under the a/b involution, so
+        # single-orientation pairs resolve exactly as before.
+        votes = []
+        for p in pair_rows:
+            v = p["winner"] if p["winner"] in ("a", "b") else "tie"
+            if p["fa"] != model_a:
+                v = flip.get(v, v)
+            votes.append(v)
         vote_counts = {v: votes.count(v) for v in ("a", "b", "tie")}
         top = max(vote_counts.values())
         tops = [v for v, c in vote_counts.items() if c == top]
         resolved = tops[0] if len(tops) == 1 else "tie"
         is_both_bad = (resolved == "tie" and all(
             (p["verdict_detail"] or "") == "both_bad" for p in pair_rows))
-        winner: str = resolved
-        if r["fa"] != model_a:  # stored canonical order != caller order
-            winner = flip.get(winner, winner)
-        winner = winner if winner in ("a", "b", "tie") else "tie"
+        winner = resolved if resolved in ("a", "b", "tie") else "tie"
         # both-bad draws ride the draw semantics (Arena/MT-Bench
         # convention); the flag was resolved per PAIR above.
         bucket_key = "both_bad" if is_both_bad else winner
