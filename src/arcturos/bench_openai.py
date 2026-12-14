@@ -12,10 +12,15 @@ latency).
 Decode tps resolution — most-authoritative source wins:
   1. usage.completion_tokens_per_sec  (server-accounted generation rate)
   2. usage.completion_tokens / usage.completion_time
-  3. client-side content-chunk rate, only when the content span is at
-     least _MIN_CLIENT_SPAN_S. Below that the server burst-flushed the
-     stream (SSE coalescing): chunk arrival measures socket drain, not
-     decode (this produced a 15054 t/s artifact on run 17).
+  3. client-side TOKEN rate: usage.completion_tokens over the first-to-last
+     payload span, only when that span is at least _MIN_CLIENT_SPAN_S.
+     Counting SSE chunks instead undercounts speculative-decoding servers
+     (vLLM/DFlash2 packs several tokens into one chunk: a 410 t/s stream
+     measured as 94 chunks/s in run #267). Chunk count is only a fallback
+     when the server reports no token count. Below the span floor the
+     server burst-flushed the stream (SSE coalescing): chunk arrival
+     measures socket drain, not decode (this produced a 15054 t/s artifact
+     on run 17).
 
 n_predict (2026-10-26): the point is ONE streaming request asking for
 exactly ``max_tokens`` (= n_predict) tokens, with ``ignore_eos: true`` in
@@ -49,7 +54,7 @@ class OpenAIBenchPoint:
     model: str
     ttft_ms: float | None
     decode_tps: float | None  # resolved: server-authoritative > client
-    decode_tps_client: float | None  # raw client chunk rate (content chunks / span)
+    decode_tps_client: float | None  # raw client token rate (usage tokens / span; chunk fallback)
     decode_tps_server: float | None  # usage.completion_tokens_per_sec
     completion_time_s: float | None  # usage.completion_time
     prefill_tps_estimate: float | None  # derived, not server-authoritative
@@ -180,11 +185,17 @@ def run_openai_stream_point(base_url: str, model: str, messages: list,
     if (first_payload_t is not None and last_payload_t is not None
             and last_payload_t > first_payload_t):
         gen_span = last_payload_t - first_payload_t
-        # The client-side payload-chunk rate is a token-rate PROXY only
-        # while the server flushes roughly one chunk per token. Reject
-        # degenerate spans (burst flush) — see _MIN_CLIENT_SPAN_S.
+        # Count TOKENS, not SSE chunks: speculative-decoding servers
+        # (vLLM/DFlash2) pack several tokens into one delta, so chunk
+        # arrival undercounts decode by the acceptance length (run #267:
+        # 94 chunks/s for a 410 token/s stream). Usage is authoritative
+        # for the count; only fall back to chunks when it is absent.
         if gen_span >= _MIN_CLIENT_SPAN_S:
-            decode_tps_client = round(payload_chunk_count / gen_span, 2)
+            if completion_tokens and completion_tokens > 1:
+                decode_tps_client = round(
+                    (completion_tokens - 1) / gen_span, 2)
+            else:
+                decode_tps_client = round(payload_chunk_count / gen_span, 2)
     # Resolution order: server per-sec > server tokens/time > client rate.
     decode_tps = decode_tps_server
     if (decode_tps is None and completion_time_s is not None

@@ -196,9 +196,9 @@ def test_client_rate_used_when_span_real_and_no_server_timing():
          patch("arcturos.bench_openai.urlreq.urlopen", return_value=_FakeResp(fake)):
         p = run_openai_stream_point("http://fake:4000/v1", "m",
                                     [{"role": "user", "content": "x"}])
-    # 5 content chunks over a 0.4 s span (0.1 s per tick) -> 12.5 chunks/s
-    assert p.decode_tps_client == 12.5
-    assert p.decode_tps == 12.5
+    # 5 completion tokens over a 0.4 s span (0.1 s per tick) -> 10.0 tok/s
+    assert p.decode_tps_client == 10.0
+    assert p.decode_tps == 10.0
 
 
 def test_vllm_reasoning_key_ttft_and_client_rate():
@@ -234,9 +234,9 @@ def test_vllm_reasoning_key_ttft_and_client_rate():
     # vLLM usage has no completion_tokens_per_sec / completion_time
     assert p.decode_tps_server is None
     assert p.completion_time_s is None
-    # 5 payload chunks (3 reasoning + 2 content) over a 0.4 s span
-    assert p.decode_tps_client == 12.5
-    assert p.decode_tps == 12.5
+    # 5 completion tokens (3 reasoning + 2 content) over a 0.4 s span
+    assert p.decode_tps_client == 10.0
+    assert p.decode_tps == 10.0
 
 
 def test_vllm_usage_without_timing_fields_stays_null():
@@ -290,10 +290,65 @@ def test_reasoning_content_stream_still_measured():
     assert p.ttft_ms is not None
     assert p.decode_tps_server is None
     assert p.completion_time_s is None
-    # 3 payload chunks (2 reasoning_content + 1 content) over a 0.3 s span
-    # (0.15 s per tick) -> 10.0 chunks/s
-    assert p.decode_tps_client == 10.0
-    assert p.decode_tps == 10.0
+    # 3 completion tokens (2 reasoning_content + 1 content) over a 0.3 s span
+    # (0.15 s per tick) -> 6.67 tok/s
+    assert p.decode_tps_client == 6.67
+    assert p.decode_tps == 6.67
+
+
+def test_client_rate_counts_tokens_not_chunks_for_spec_decode():
+    """Spec-decode servers pack several tokens into one SSE delta.
+
+    vLLM/DFlash2 emits ~2.7 tokens per chunk; counting chunks reported
+    94 tok/s for a stream that actually decoded 410 tok/s. The client
+    rate must use usage.completion_tokens over the payload span.
+    """
+    import itertools
+    import json as _json
+    from unittest.mock import MagicMock
+    lines = []
+    for i in range(4):
+        lines.append("data: " + _json.dumps(
+            {"choices": [{"delta": {"content": f"tok{i} tok{i}b tok{i}c"},
+                          "finish_reason": None}]}))
+    lines.append("data: " + _json.dumps(
+        {"choices": [{"delta": {}, "finish_reason": "length"}],
+         "usage": {"prompt_tokens": 10, "completion_tokens": 20}}))
+    fake = "\n\n".join(lines) + "\n\n"
+    clock = MagicMock()
+    clock.monotonic.side_effect = itertools.count(0, 0.1)
+    with patch("arcturos.bench_openai.time", clock), \
+         patch("arcturos.bench_openai.urlreq.urlopen", return_value=_FakeResp(fake)):
+        p = run_openai_stream_point("http://fake:8000/v1", "m",
+                                    [{"role": "user", "content": "x"}])
+    # 4 chunks over 0.3 s, but 20 tokens: (20-1)/0.3 = 63.33 tok/s
+    assert p.decode_tps_client == 63.33
+    assert p.decode_tps == 63.33
+
+
+def test_client_rate_chunk_fallback_when_usage_has_no_completion_tokens():
+    """No token count in usage -> chunk count remains the honest fallback."""
+    import itertools
+    import json as _json
+    from unittest.mock import MagicMock
+    lines = []
+    for i in range(4):
+        lines.append("data: " + _json.dumps(
+            {"choices": [{"delta": {"content": f"tok{i}"},
+                          "finish_reason": None}]}))
+    lines.append("data: " + _json.dumps(
+        {"choices": [{"delta": {}, "finish_reason": "length"}],
+         "usage": {"prompt_tokens": 10}}))
+    fake = "\n\n".join(lines) + "\n\n"
+    clock = MagicMock()
+    clock.monotonic.side_effect = itertools.count(0, 0.1)
+    with patch("arcturos.bench_openai.time", clock), \
+         patch("arcturos.bench_openai.urlreq.urlopen", return_value=_FakeResp(fake)):
+        p = run_openai_stream_point("http://fake:8000/v1", "m",
+                                    [{"role": "user", "content": "x"}])
+    assert p.completion_tokens is None
+    assert p.decode_tps_client == 13.33  # 4 chunks / 0.3 s
+    assert p.decode_tps == 13.33
 
 
 # ------------------------------------------------------- MTP acceptance ----
